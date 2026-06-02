@@ -12,6 +12,7 @@
  */
 package org.flowable.engine.impl.repository;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serializable;
@@ -43,6 +44,9 @@ import org.flowable.engine.repository.DeploymentBuilder;
 public class DeploymentBuilderImpl implements DeploymentBuilder, Serializable {
 
     private static final long serialVersionUID = 1L;
+
+    private static final long MAX_DEPLOYMENT_RESOURCE_BYTES = 64L * 1024 * 1024;
+    private static final long MAX_DEPLOYMENT_TOTAL_BYTES = 256L * 1024 * 1024;
 
     protected transient RepositoryServiceImpl repositoryService;
     protected transient ResourceEntityManager resourceEntityManager;
@@ -115,11 +119,13 @@ public class DeploymentBuilderImpl implements DeploymentBuilder, Serializable {
     @Override
     public DeploymentBuilder addZipInputStream(ZipInputStream zipInputStream) {
         try {
+            long totalBytes = 0;
             ZipEntry entry = zipInputStream.getNextEntry();
             while (entry != null) {
                 if (!entry.isDirectory()) {
                     String entryName = entry.getName();
-                    byte[] bytes = IoUtil.readInputStream(zipInputStream, entryName);
+                    byte[] bytes = readZipEntry(zipInputStream, entryName, MAX_DEPLOYMENT_TOTAL_BYTES - totalBytes);
+                    totalBytes += bytes.length;
                     ResourceEntity resource = resourceEntityManager.create();
                     resource.setName(entryName);
                     resource.setBytes(bytes);
@@ -131,6 +137,30 @@ public class DeploymentBuilderImpl implements DeploymentBuilder, Serializable {
             throw new FlowableException("problem reading zip input stream", e);
         }
         return this;
+    }
+
+    protected byte[] readZipEntry(InputStream inputStream, String entryName, long remainingTotalBytes) {
+        long entryLimit = Math.min(MAX_DEPLOYMENT_RESOURCE_BYTES, remainingTotalBytes);
+        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+        byte[] buffer = new byte[16 * 1024];
+        long written = 0;
+        try {
+            int bytesRead = inputStream.read(buffer);
+            while (bytesRead != -1) {
+                written += bytesRead;
+                if (written > entryLimit) {
+                    throw new FlowableException("deployment resource '" + entryName
+                            + "' exceeds the maximum allowed decompressed size");
+                }
+                outputStream.write(buffer, 0, bytesRead);
+                bytesRead = inputStream.read(buffer);
+            }
+        } catch (FlowableException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new FlowableException("couldn't read input stream " + entryName, e);
+        }
+        return outputStream.toByteArray();
     }
 
     @Override
